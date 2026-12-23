@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Publishes TechIssueTracker and deploys it to a Windows Server IIS folder using app_offline.htm.
+    Publishes TechIssueTracker and safely deploys it to a Windows Server IIS folder using app_offline.htm.
     Never overwrites your server's data/ folder or appsettings.Production.json.
 
 .EXAMPLE
@@ -10,7 +10,8 @@
 #>
 param(
     [string]$TargetPath = "",
-    [switch]$ZipOnly
+    [switch]$ZipOnly,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,7 +21,7 @@ if (Test-Path $publishDir) {
     Remove-Item $publishDir -Recurse -Force
 }
 
-Write-Host "Publishing Release build..." -ForegroundColor Cyan
+Write-Host "1/3 Publishing Release build locally..." -ForegroundColor Cyan
 dotnet publish -c Release -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
 
@@ -33,24 +34,47 @@ if ($ZipOnly -or [string]::IsNullOrWhiteSpace($TargetPath)) {
     exit 0
 }
 
-if (-not (Test-Path $TargetPath)) {
-    throw "TargetPath does not exist or is unreachable: $TargetPath"
+# Safety guard 1: Refuse to mirror anything except a dedicated TechIssueTracker\app folder
+$normalizedTarget = $TargetPath.TrimEnd('\', '/')
+if ($normalizedTarget -notmatch 'TechIssueTracker\\app$') {
+    throw "SAFETY STOP: TargetPath must end with 'TechIssueTracker\app' (got: '$TargetPath'). This prevents accidentally mirroring a shared folder."
 }
 
-$offlineFile = Join-Path $TargetPath "app_offline.htm"
-Write-Host "Pausing IIS app via app_offline.htm..." -ForegroundColor Yellow
+# Safety guard 2: Verify target folder is reachable before doing anything
+if (-not (Test-Path $normalizedTarget)) {
+    throw "TargetPath does not exist or is unreachable: $normalizedTarget"
+}
+
+# Sanity check: Warn if production config isn't on the server yet
+$prodConfig = Join-Path $normalizedTarget "appsettings.Production.json"
+if (-not (Test-Path $prodConfig)) {
+    Write-Host "HEADS UP: appsettings.Production.json was not found in $normalizedTarget yet." -ForegroundColor Yellow
+    Write-Host "          Make sure you copy appsettings.Production.template.json there after your first deploy." -ForegroundColor Yellow
+}
+
+# Safety guard 3: Interactive confirmation before touching the server
+if (-not $Force) {
+    $confirm = Read-Host "Deploy Release build to '$normalizedTarget'? (y/N)"
+    if ($confirm -notin @("y", "Y", "yes", "YES")) {
+        Write-Host "Deploy cancelled. Nothing on the server was touched." -ForegroundColor DarkGray
+        exit 0
+    }
+}
+
+$offlineFile = Join-Path $normalizedTarget "app_offline.htm"
+Write-Host "2/3 Pausing TechIssueTracker IIS app via app_offline.htm..." -ForegroundColor Yellow
 "<html><body>Updating TechIssueTracker... back in a few seconds.</body></html>" | Set-Content -Path $offlineFile -Encoding UTF8
 Start-Sleep -Seconds 2
 
 try {
-    Write-Host "Copying files to $TargetPath..." -ForegroundColor Cyan
-    robocopy $publishDir $TargetPath /MIR /XF app_offline.htm appsettings.Production.json /XD data logs | Out-Null
+    Write-Host "3/3 Copying files to $normalizedTarget..." -ForegroundColor Cyan
+    robocopy $publishDir $normalizedTarget /MIR /XF app_offline.htm appsettings.Production.json /XD data logs | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
 }
 finally {
     if (Test-Path $offlineFile) {
         Remove-Item $offlineFile -Force
-        Write-Host "Removed app_offline.htm — IIS is restarting the app." -ForegroundColor Green
+        Write-Host "Removed app_offline.htm — IIS is starting the updated app." -ForegroundColor Green
     }
 }
 
