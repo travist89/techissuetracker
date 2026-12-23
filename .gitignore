@@ -1,0 +1,14 @@
+bin/
+obj/
+publish/
+data/*.db*
+data/uploads/
+data/backups/
+*.zip
+*.db
+*.db-wal
+*.db-shm
+Screenshot*.png
+appsettings.Development.json
+appsettings.Production.json
+.vs/

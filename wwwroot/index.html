@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IT Issue Tracker</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">IT</div>
+      <div>
+        <h1>IT Issue Tracker</h1>
+        <div class="status-pills" id="statusPills">
+          <span class="pill pill-muted">Loading status...</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <div class="view-toggle" role="group" aria-label="View mode">
+        <button id="btnBoardView" class="active" data-view="board">Board</button>
+        <button id="btnListView" data-view="list">List</button>
+      </div>
+      <button id="btnRefresh" class="btn btn-secondary" title="Refresh issues">Refresh</button>
+      <button id="btnNewIssue" class="btn btn-primary">+ New Issue</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <input type="search" id="searchInput" class="input search-input" placeholder="Search issues, hostnames, notes..." />
+    <select id="filterCategory" class="input">
+      <option value="">All Categories</option>
+      <option>Network</option>
+      <option>Hardware</option>
+      <option>Software</option>
+      <option>Printer</option>
+      <option>Security</option>
+      <option>Facilities</option>
+      <option>Other</option>
+      <option>Uncategorized</option>
+    </select>
+    <select id="filterPriority" class="input">
+      <option value="">All Priorities</option>
+      <option>Critical</option>
+      <option>High</option>
+      <option>Medium</option>
+      <option>Low</option>
+    </select>
+    <label class="toggle-label" title="Keep the Resolved column clean on the Board view (List view always shows all)">
+      <input type="checkbox" id="hideOldResolved" checked />
+      <span>Hide Resolved &gt; 7d</span>
+    </label>
+    <div class="toolbar-stats" id="toolbarStats"></div>
+  </section>
+
+  <main id="boardView" class="board"></main>
+
+  <main id="listView" class="list-view hidden">
+    <table class="issue-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Title</th>
+          <th>Status</th>
+          <th>Priority</th>
+          <th>Category</th>
+          <th>Hostname</th>
+          <th>Source</th>
+          <th>Updated</th>
+        </tr>
+      </thead>
+      <tbody id="listTableBody"></tbody>
+    </table>
+  </main>
+
+  <!-- New Issue Modal -->
+  <div id="newModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>New Issue</h2>
+        <button class="icon-btn" id="closeNewModal">&times;</button>
+      </div>
+      <form id="newIssueForm">
+        <div class="form-group">
+          <label for="newTitle">Title <span class="hint">(optional if description or photo provided)</span></label>
+          <input type="text" id="newTitle" class="input" placeholder="e.g., Print spooler stuck on SRV-PRINT01" />
+        </div>
+        <div class="form-group">
+          <label for="newDescription">Description</label>
+          <textarea id="newDescription" class="input" rows="4" placeholder="Details, error codes, hostnames... (Tip: paste screenshots with Ctrl+V anywhere in this modal)"></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="newCategory">Category <span class="hint">(blank = auto)</span></label>
+            <select id="newCategory" class="input">
+              <option value="">Auto-detect</option>
+              <option>Network</option>
+              <option>Hardware</option>
+              <option>Software</option>
+              <option>Printer</option>
+              <option>Security</option>
+              <option>Facilities</option>
+              <option>Other</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newPriority">Priority <span class="hint">(blank = auto)</span></label>
+            <select id="newPriority" class="input">
+              <option value="">Auto-detect</option>
+              <option>Critical</option>
+              <option>High</option>
+              <option>Medium</option>
+              <option>Low</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newHostname">Hostname <span class="hint">(optional)</span></label>
+            <input type="text" id="newHostname" class="input mono" placeholder="e.g., PW-PC-04" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Photos / Attachments</label>
+          <div id="dropZone" class="drop-zone">
+            <p>Drop photos here, <strong>paste with Ctrl+V</strong>, or <label for="newFiles" class="file-link">browse</label></p>
+            <input type="file" id="newFiles" multiple accept="image/*,.pdf,.txt,.log" class="hidden" />
+            <div id="filePreviewList" class="file-preview-list"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelNewModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="submitNewIssue">Create Issue</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Detail Drawer -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden">
+    <aside class="drawer">
+      <div class="drawer-header">
+        <div>
+          <span class="issue-id-label" id="detailId">#0</span>
+          <span class="badge" id="detailSource">Web</span>
+          <span class="triage-meta" id="detailTriage"></span>
+        </div>
+        <div class="drawer-header-actions">
+          <button class="btn btn-secondary btn-sm" id="btnRetriage" title="Re-run smart categorization">Smart Triage</button>
+          <button class="btn btn-danger btn-sm" id="btnDeleteIssue">Delete</button>
+          <button class="icon-btn" id="closeDrawer">&times;</button>
+        </div>
+      </div>
+
+      <div class="drawer-body">
+        <div class="form-group">
+          <label for="detailTitle">Title</label>
+          <input type="text" id="detailTitle" class="input" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="detailStatus">Status</label>
+            <select id="detailStatus" class="input">
+              <option>New</option>
+              <option>Investigating</option>
+              <option>Waiting</option>
+              <option>Resolved</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="detailPriority">Priority</label>
+            <select id="detailPriority" class="input">
+              <option>Critical</option>
+              <option>High</option>
+              <option>Medium</option>
+              <option>Low</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="detailCategory">Category</label>
+            <select id="detailCategory" class="input">
+              <option>Uncategorized</option>
+              <option>Network</option>
+              <option>Hardware</option>
+              <option>Software</option>
+              <option>Printer</option>
+              <option>Security</option>
+              <option>Facilities</option>
+              <option>Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="detailHostname">Hostname</label>
+            <input type="text" id="detailHostname" class="input mono" placeholder="None detected" />
+          </div>
+          <div class="form-group">
+            <label for="detailExternalLink">External Link (Teams / NinjaRMM / Hudu)</label>
+            <div class="link-input-row">
+              <input type="url" id="detailExternalLink" class="input" placeholder="https://..." />
+              <a id="openExternalLink" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm hidden">Open</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="detailDescription">Description</label>
+          <textarea id="detailDescription" class="input" rows="5"></textarea>
+        </div>
+
+        <div class="save-bar">
+          <span class="meta-text" id="detailTimestamps"></span>
+          <button class="btn btn-primary btn-sm" id="btnSaveDetail">Save Changes</button>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="section-header">
+          <h3>Photos & Attachments</h3>
+          <label class="btn btn-secondary btn-sm" for="detailAddFiles">+ Add File</label>
+          <input type="file" id="detailAddFiles" multiple accept="image/*,.pdf,.txt,.log" class="hidden" />
+        </div>
+        <div id="detailAttachments" class="attachment-grid"></div>
+
+        <hr class="divider" />
+
+        <h3>Activity Notes</h3>
+        <div id="detailNotes" class="notes-list"></div>
+        <form id="addNoteForm" class="note-form">
+          <input type="text" id="noteInput" class="input" placeholder="Add a troubleshooting note..." required />
+          <button type="submit" class="btn btn-primary btn-sm">Add</button>
+        </form>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Lightbox -->
+  <div id="lightbox" class="lightbox hidden">
+    <img id="lightboxImg" alt="Attachment preview" />
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

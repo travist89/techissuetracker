@@ -1,0 +1,518 @@
+const STATUSES = ["New", "Investigating", "Waiting", "Resolved"];
+
+let issues = [];
+let currentView = "board";
+let activeIssueId = null;
+let pendingFiles = [];
+
+const $ = (id) => document.getElementById(id);
+
+async function init() {
+  bindEvents();
+  await Promise.all([loadStatus(), loadIssues()]);
+  connectLiveUpdates();
+  setInterval(loadStatus, 30000);
+}
+
+function connectLiveUpdates() {
+  try {
+    const es = new EventSource("/api/events");
+    es.onmessage = (e) => {
+      if (e.data === "refresh") {
+        loadIssues();
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      setTimeout(connectLiveUpdates, 5000);
+    };
+  } catch {
+    setInterval(loadIssues, 10000);
+  }
+}
+
+function bindEvents() {
+  $("btnBoardView").onclick = () => switchView("board");
+  $("btnListView").onclick = () => switchView("list");
+  $("btnRefresh").onclick = async () => {
+    await fetch("/api/sync", { method: "POST" }).catch(() => {});
+    loadStatus();
+    loadIssues();
+  };
+  $("btnNewIssue").onclick = openNewModal;
+  $("closeNewModal").onclick = closeNewModal;
+  $("cancelNewModal").onclick = closeNewModal;
+
+  $("searchInput").oninput = debounce(loadIssues, 200);
+  $("filterCategory").onchange = loadIssues;
+  $("filterPriority").onchange = loadIssues;
+  const hideToggle = $("hideOldResolved");
+  hideToggle.checked = localStorage.getItem("hideOldResolved") !== "false";
+  hideToggle.onchange = () => {
+    localStorage.setItem("hideOldResolved", String(hideToggle.checked));
+    renderBoard();
+  };
+
+  $("newIssueForm").onsubmit = handleCreateIssue;
+  $("newFiles").onchange = (e) => addPendingFiles(e.target.files);
+
+  const dz = $("dropZone");
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("drag-over"); };
+  dz.ondragleave = () => dz.classList.remove("drag-over");
+  dz.ondrop = (e) => {
+    e.preventDefault();
+    dz.classList.remove("drag-over");
+    addPendingFiles(e.dataTransfer.files);
+  };
+
+  // Clipboard screenshot paste when New Issue modal is open
+  document.addEventListener("paste", (e) => {
+    if ($("newModal").classList.contains("hidden")) return;
+    const files = [];
+    for (const item of e.clipboardData?.items || []) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) addPendingFiles(files);
+  });
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      $("lightbox").classList.add("hidden");
+      closeNewModal();
+      closeDrawer();
+    } else if (e.key.toLowerCase() === "n" && !isTypingInField(e.target) && $("newModal").classList.contains("hidden")) {
+      e.preventDefault();
+      openNewModal();
+    }
+  });
+
+  $("closeDrawer").onclick = closeDrawer;
+  $("drawerBackdrop").onclick = (e) => { if (e.target === $("drawerBackdrop")) closeDrawer(); };
+  $("btnSaveDetail").onclick = saveDetail;
+  $("btnDeleteIssue").onclick = deleteActiveIssue;
+  $("btnRetriage").onclick = retriageActiveIssue;
+  $("addNoteForm").onsubmit = handleAddNote;
+  $("detailAddFiles").onchange = handleAddDetailFiles;
+  $("lightbox").onclick = () => $("lightbox").classList.add("hidden");
+}
+
+function isTypingInField(el) {
+  return ["INPUT", "TEXTAREA", "SELECT"].includes(el?.tagName);
+}
+
+function debounce(fn, ms) {
+  let t;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+async function loadStatus() {
+  try {
+    const res = await fetch("/api/status");
+    const data = await res.json();
+    const pills = [];
+    const backupTip = data.lastBackupUtc
+      ? `Daily backup OK (${new Date(data.lastBackupUtc).toLocaleDateString()})`
+      : "Daily backups enabled";
+    pills.push(`<span class="pill pill-ok" title="${escapeHtml(backupTip)}">SQLite OK</span>`);
+
+    if (data.ollama?.online) {
+      const label = data.ollama.visionReady
+        ? `Ollama + Vision`
+        : `Ollama: ${escapeHtml(data.ollama.model)}`;
+      const tip = data.ollama.visionReady
+        ? `Text: ${data.ollama.model} | Vision: ${data.ollama.visionModel}`
+        : `Text: ${data.ollama.model}`;
+      pills.push(`<span class="pill pill-ok" title="${escapeHtml(tip)}">${label}</span>`);
+    } else {
+      pills.push(`<span class="pill pill-warn" title="Ollama offline — using built-in regex/keyword rules">Triage: Rules Fallback</span>`);
+    }
+
+    if (data.m365?.enabled && data.m365?.configured) {
+      const cls = data.m365.lastError ? "pill-warn" : "pill-ok";
+      const label = data.m365.lastError ? `M365 Error` : `M365 Poller Active`;
+      pills.push(`<span class="pill ${cls}" title="${escapeHtml(data.m365.lastError || 'Polling Shared Mailbox / Teams')}">${label}</span>`);
+    } else {
+      pills.push(`<span class="pill pill-muted" title="Configure M365 in appsettings.json to enable email/Teams intake">M365 Poller: Standby</span>`);
+    }
+
+    $("statusPills").innerHTML = pills.join("");
+  } catch {
+    $("statusPills").innerHTML = `<span class="pill pill-warn">API Unreachable</span>`;
+  }
+}
+
+async function loadIssues() {
+  const params = new URLSearchParams();
+  const q = $("searchInput").value.trim();
+  const cat = $("filterCategory").value;
+  const prio = $("filterPriority").value;
+  if (q) params.set("q", q);
+  if (cat) params.set("category", cat);
+  if (prio) params.set("priority", prio);
+
+  const res = await fetch(`/api/issues?${params.toString()}`);
+  issues = await res.json();
+
+  const openCount = issues.filter(i => i.status !== "Resolved").length;
+  $("toolbarStats").textContent = `${openCount} open · ${issues.length} total`;
+
+  renderBoard();
+  renderList();
+}
+
+function switchView(view) {
+  currentView = view;
+  $("btnBoardView").classList.toggle("active", view === "board");
+  $("btnListView").classList.toggle("active", view === "list");
+  $("boardView").classList.toggle("hidden", view !== "board");
+  $("listView").classList.toggle("hidden", view !== "list");
+}
+
+function renderBoard() {
+  const board = $("boardView");
+  board.innerHTML = "";
+
+  const hideOld = $("hideOldResolved")?.checked;
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+  for (const status of STATUSES) {
+    let colIssues = issues.filter(i => i.status === status);
+    if (status === "Resolved" && hideOld) {
+      colIssues = colIssues.filter(i => new Date(i.updatedAt).getTime() >= sevenDaysAgo);
+    }
+    const col = document.createElement("div");
+    col.className = "column";
+    col.dataset.status = status;
+
+    col.ondragover = (e) => { e.preventDefault(); col.classList.add("drag-over"); };
+    col.ondragleave = () => col.classList.remove("drag-over");
+    col.ondrop = async (e) => {
+      e.preventDefault();
+      col.classList.remove("drag-over");
+      const id = Number(e.dataTransfer.getData("text/plain"));
+      if (!id) return;
+      await fetch(`/api/issues/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status })
+      });
+      await loadIssues();
+    };
+
+    col.innerHTML = `
+      <div class="column-header">
+        <span>${status}</span>
+        <span class="column-count">${colIssues.length}</span>
+      </div>
+      <div class="column-cards"></div>
+    `;
+
+    const container = col.querySelector(".column-cards");
+    for (const issue of colIssues) {
+      const card = document.createElement("div");
+      card.className = `card prio-${issue.priority}`;
+      card.draggable = true;
+      card.ondragstart = (e) => {
+        card.classList.add("dragging");
+        e.dataTransfer.setData("text/plain", String(issue.id));
+      };
+      card.ondragend = () => card.classList.remove("dragging");
+      card.onclick = () => openDrawer(issue.id);
+
+      const firstImg = (issue.attachments || []).find(a => a.contentType?.startsWith("image/"));
+      const thumbHtml = firstImg
+        ? `<img class="card-thumb" src="/api/uploads/${encodeURIComponent(firstImg.storedFileName)}" alt="" loading="lazy" />`
+        : "";
+
+      card.innerHTML = `
+        <div class="card-top">
+          <span>#${issue.id} · ${escapeHtml(issue.source)}</span>
+          <span>${timeAgo(issue.createdAt)}</span>
+        </div>
+        <div class="card-title">${escapeHtml(issue.title)}</div>
+        <div class="card-badges">
+          <span class="badge badge-prio-${issue.priority}">${escapeHtml(issue.priority)}</span>
+          <span class="badge">${escapeHtml(issue.category)}</span>
+          ${issue.hostname ? `<span class="badge badge-host" title="Click to copy hostname" onclick="copyHostname(event, '${escapeHtml(issue.hostname)}')">${escapeHtml(issue.hostname)}</span>` : ""}
+          ${issue.attachments?.length ? `<span class="badge">📎 ${issue.attachments.length}</span>` : ""}
+        </div>
+        ${thumbHtml}
+      `;
+      container.appendChild(card);
+    }
+
+    board.appendChild(col);
+  }
+}
+
+function renderList() {
+  const tbody = $("listTableBody");
+  tbody.innerHTML = issues.map(i => `
+    <tr onclick="openDrawer(${i.id})">
+      <td class="mono">#${i.id}</td>
+      <td><strong>${escapeHtml(i.title)}</strong></td>
+      <td><span class="badge">${escapeHtml(i.status)}</span></td>
+      <td><span class="badge badge-prio-${i.priority}">${escapeHtml(i.priority)}</span></td>
+      <td>${escapeHtml(i.category)}</td>
+      <td class="mono">${escapeHtml(i.hostname || "—")}</td>
+      <td>${escapeHtml(i.source)}</td>
+      <td>${timeAgo(i.updatedAt)}</td>
+    </tr>
+  `).join("");
+}
+
+function openNewModal() {
+  pendingFiles = [];
+  $("newIssueForm").reset();
+  renderPendingFiles();
+  $("newModal").classList.remove("hidden");
+  $("newTitle").focus();
+}
+
+function closeNewModal() {
+  $("newModal").classList.add("hidden");
+}
+
+function addPendingFiles(fileList) {
+  for (const f of fileList) {
+    pendingFiles.push(f);
+  }
+  renderPendingFiles();
+}
+
+function renderPendingFiles() {
+  $("filePreviewList").innerHTML = pendingFiles.map((f, idx) =>
+    `<span class="file-chip">${escapeHtml(f.name || "pasted-image.png")} <button type="button" class="icon-btn" style="font-size:14px" onclick="removePendingFile(${idx})">&times;</button></span>`
+  ).join("");
+}
+
+window.removePendingFile = (idx) => {
+  pendingFiles.splice(idx, 1);
+  renderPendingFiles();
+};
+
+async function handleCreateIssue(e) {
+  e.preventDefault();
+  const btn = $("submitNewIssue");
+  btn.disabled = true;
+  btn.textContent = "Creating...";
+
+  try {
+    const fd = new FormData();
+    fd.append("title", $("newTitle").value);
+    fd.append("description", $("newDescription").value);
+    fd.append("category", $("newCategory").value);
+    fd.append("priority", $("newPriority").value);
+    fd.append("hostname", $("newHostname").value);
+    fd.append("source", "Web");
+    for (const f of pendingFiles) {
+      fd.append("files", f, f.name || `screenshot-${Date.now()}.png`);
+    }
+
+    const res = await fetch("/api/issues", { method: "POST", body: fd });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert(err.error || "Failed to create issue");
+      return;
+    }
+    closeNewModal();
+    await loadIssues();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Create Issue";
+  }
+}
+
+window.openDrawer = async function openDrawer(id) {
+  activeIssueId = id;
+  const res = await fetch(`/api/issues/${id}`);
+  if (!res.ok) return;
+  const issue = await res.json();
+
+  $("detailId").textContent = `#${issue.id}`;
+  $("detailSource").textContent = issue.source;
+  $("detailTriage").textContent = issue.triageMethod ? `Triaged via ${issue.triageMethod}` : "";
+  $("detailTitle").value = issue.title;
+  $("detailStatus").value = issue.status;
+  $("detailPriority").value = issue.priority;
+  $("detailCategory").value = issue.category;
+  $("detailHostname").value = issue.hostname || "";
+  $("detailExternalLink").value = issue.externalLink || "";
+  $("detailDescription").value = issue.description || "";
+  $("detailTimestamps").textContent = `Created ${new Date(issue.createdAt).toLocaleString()}` +
+    (issue.reportedBy ? ` by ${issue.reportedBy}` : "");
+
+  const linkBtn = $("openExternalLink");
+  if (issue.externalLink) {
+    linkBtn.href = issue.externalLink;
+    linkBtn.classList.remove("hidden");
+  } else {
+    linkBtn.classList.add("hidden");
+  }
+
+  renderAttachments(issue.attachments || []);
+  renderNotes(issue.notes || []);
+  $("drawerBackdrop").classList.remove("hidden");
+};
+
+function closeDrawer() {
+  $("drawerBackdrop").classList.add("hidden");
+  activeIssueId = null;
+}
+
+function renderAttachments(atts) {
+  const container = $("detailAttachments");
+  if (!atts.length) {
+    container.innerHTML = `<span class="meta-text">No attachments yet.</span>`;
+    return;
+  }
+  container.innerHTML = atts.map(a => {
+    const url = `/api/uploads/${encodeURIComponent(a.storedFileName)}`;
+    if (a.contentType?.startsWith("image/")) {
+      return `
+        <div class="att-card">
+          <img src="${url}" alt="${escapeHtml(a.fileName)}" onclick="openLightbox('${url}')" />
+          <span class="att-name" title="${escapeHtml(a.fileName)}">${escapeHtml(a.fileName)}</span>
+        </div>
+      `;
+    }
+    return `
+      <a class="att-card" href="${url}" target="_blank" rel="noopener">
+        <div style="height:95px;display:grid;place-items:center;font-size:26px;">📄</div>
+        <span class="att-name" title="${escapeHtml(a.fileName)}">${escapeHtml(a.fileName)}</span>
+      </a>
+    `;
+  }).join("");
+}
+
+window.openLightbox = (url) => {
+  $("lightboxImg").src = url;
+  $("lightbox").classList.remove("hidden");
+};
+
+function renderNotes(notes) {
+  const container = $("detailNotes");
+  if (!notes.length) {
+    container.innerHTML = `<span class="meta-text">No notes yet.</span>`;
+    return;
+  }
+  container.innerHTML = notes.map(n => `
+    <div class="note-item">
+      <div class="note-meta">${escapeHtml(n.author)} · ${new Date(n.createdAt).toLocaleString()}</div>
+      <div>${escapeHtml(n.content)}</div>
+    </div>
+  `).join("");
+}
+
+async function saveDetail() {
+  if (!activeIssueId) return;
+  const payload = {
+    title: $("detailTitle").value.trim(),
+    status: $("detailStatus").value,
+    priority: $("detailPriority").value,
+    category: $("detailCategory").value,
+    hostname: $("detailHostname").value.trim().toUpperCase(),
+    externalLink: $("detailExternalLink").value.trim(),
+    description: $("detailDescription").value
+  };
+  await fetch(`/api/issues/${activeIssueId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  await loadIssues();
+  await openDrawer(activeIssueId);
+}
+
+async function deleteActiveIssue() {
+  if (!activeIssueId) return;
+  if (!confirm(`Delete issue #${activeIssueId}?`)) return;
+  await fetch(`/api/issues/${activeIssueId}`, { method: "DELETE" });
+  closeDrawer();
+  await loadIssues();
+}
+
+async function retriageActiveIssue() {
+  if (!activeIssueId) return;
+  const btn = $("btnRetriage");
+  btn.disabled = true;
+  btn.textContent = "Triaging...";
+  try {
+    const res = await fetch(`/api/issues/${activeIssueId}/triage`, { method: "POST" });
+    const updated = res.ok ? await res.json() : null;
+    await loadIssues();
+    await openDrawer(activeIssueId);
+    if (updated?.triageMethod) {
+      showToast(`Triaged via ${updated.triageMethod}`);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Smart Triage";
+  }
+}
+
+async function handleAddNote(e) {
+  e.preventDefault();
+  if (!activeIssueId) return;
+  const content = $("noteInput").value.trim();
+  if (!content) return;
+  await fetch(`/api/issues/${activeIssueId}/notes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content })
+  });
+  $("noteInput").value = "";
+  await openDrawer(activeIssueId);
+}
+
+async function handleAddDetailFiles(e) {
+  if (!activeIssueId || !e.target.files?.length) return;
+  const fd = new FormData();
+  for (const f of e.target.files) fd.append("files", f);
+  await fetch(`/api/issues/${activeIssueId}/attachments`, { method: "POST", body: fd });
+  e.target.value = "";
+  await loadIssues();
+  await openDrawer(activeIssueId);
+}
+
+function timeAgo(iso) {
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+window.copyHostname = async (e, hostname) => {
+  e.stopPropagation();
+  try {
+    await navigator.clipboard.writeText(hostname);
+    showToast(`Copied hostname: ${hostname}`);
+  } catch {
+    showToast(hostname);
+  }
+};
+
+function showToast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2200);
+}
+
+init();
