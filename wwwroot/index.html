@@ -23,10 +23,23 @@
         <button id="btnBoardView" class="active" data-view="board">Board</button>
         <button id="btnListView" data-view="list">List</button>
       </div>
+      <button id="btnRadar" class="btn btn-secondary hidden" title="Devices needing attention from TopMap/NinjaOne">
+        Radar <span id="radarBadge" class="radar-count">0</span>
+      </button>
       <button id="btnRefresh" class="btn btn-secondary" title="Refresh issues">Refresh</button>
       <button id="btnNewIssue" class="btn btn-primary">+ New Issue</button>
     </div>
   </header>
+
+  <section class="brain-dump">
+    <form id="quickDumpForm" class="brain-dump-form">
+      <input type="text" id="quickText" class="input brain-dump-input" placeholder="Quick brain dump... e.g., WS-101 monitor flickers or Finance copier jams (press / to focus, Enter to save)" autocomplete="off" required />
+      <input type="text" id="quickHostname" list="deviceHostnameList" class="input mono quick-host-input" placeholder="Hostname (optional)" autocomplete="off" />
+      <button type="submit" id="btnQuickDump" class="btn btn-primary">Dump</button>
+    </form>
+  </section>
+
+  <datalist id="deviceHostnameList"></datalist>
 
   <section class="toolbar">
     <input type="search" id="searchInput" class="input search-input" placeholder="Search issues, hostnames, notes..." />
@@ -117,7 +130,7 @@
           </div>
           <div class="form-group">
             <label for="newHostname">Hostname <span class="hint">(optional)</span></label>
-            <input type="text" id="newHostname" class="input mono" placeholder="e.g., PW-PC-04" />
+            <input type="text" id="newHostname" list="deviceHostnameList" class="input mono" placeholder="e.g., WS-101" />
           </div>
         </div>
         <div class="form-group">
@@ -195,7 +208,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="detailHostname">Hostname</label>
-            <input type="text" id="detailHostname" class="input mono" placeholder="None detected" />
+            <input type="text" id="detailHostname" list="deviceHostnameList" class="input mono" placeholder="None detected" />
           </div>
           <div class="form-group">
             <label for="detailExternalLink">External Link (Teams / NinjaRMM / Hudu)</label>
@@ -205,6 +218,8 @@
             </div>
           </div>
         </div>
+
+        <div id="detailDeviceCard" class="device-card hidden"></div>
 
         <div class="form-group">
           <label for="detailDescription">Description</label>
@@ -234,6 +249,33 @@
           <button type="submit" class="btn btn-primary btn-sm">Add</button>
         </form>
       </div>
+    </aside>
+  </div>
+
+  <!-- Ninja Radar Drawer -->
+  <div id="radarBackdrop" class="drawer-backdrop hidden">
+    <aside class="drawer">
+      <div class="drawer-header">
+        <div>
+          <span class="issue-id-label">Ninja Radar</span>
+          <span class="triage-meta">Devices from TopMap needing attention</span>
+        </div>
+        <div class="drawer-header-actions">
+          <button class="btn btn-secondary btn-sm" id="btnRadarSync">Sync</button>
+          <button class="icon-btn" id="closeRadar">&times;</button>
+        </div>
+      </div>
+
+      <div class="radar-controls">
+        <div class="radar-tabs" role="tablist">
+          <button class="radar-tab active" data-tab="highDisk">High Disk <span id="radarTabDiskCount" class="column-count">0</span></button>
+          <button class="radar-tab" data-tab="stale">Stale (&gt;30d) <span id="radarTabStaleCount" class="column-count">0</span></button>
+          <button class="radar-tab" data-tab="offline">Offline <span id="radarTabOfflineCount" class="column-count">0</span></button>
+        </div>
+        <input type="search" id="radarSearch" class="input" placeholder="Filter by hostname, user, building..." />
+      </div>
+
+      <div id="radarList" class="drawer-body radar-list"></div>
     </aside>
   </div>
 

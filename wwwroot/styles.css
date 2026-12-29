@@ -79,6 +79,60 @@ body {
 .pill-ok { border-color: rgba(34, 197, 94, 0.4); color: #86efac; background: rgba(34, 197, 94, 0.1); }
 .pill-warn { border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; background: rgba(245, 158, 11, 0.1); }
 .pill-muted { color: var(--muted); }
+a.pill { text-decoration: none; }
+a.pill:hover { filter: brightness(1.15); }
+
+.radar-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg);
+  color: var(--muted);
+}
+.radar-count.has-alerts {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+
+/* Quick Brain Dump Bar */
+.brain-dump {
+  padding: 10px 20px;
+  background: rgba(30, 41, 59, 0.55);
+  border-bottom: 1px solid var(--border);
+}
+
+.brain-dump-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.brain-dump-input {
+  flex: 1;
+  border-color: rgba(99, 102, 241, 0.4);
+  background: var(--bg);
+}
+
+.brain-dump-input:focus {
+  outline: 2px solid #6366f1;
+}
+
+.quick-host-input {
+  max-width: 190px;
+  background: var(--bg);
+}
+
+@media (max-width: 680px) {
+  .brain-dump-form { flex-wrap: wrap; }
+  .quick-host-input { max-width: none; flex: 1; }
+}
 
 .topbar-actions {
   display: flex;
@@ -194,10 +248,31 @@ body {
   border-color: rgba(16, 185, 129, 0.35);
   font-family: ui-monospace, monospace;
   cursor: copy;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .badge-host:hover {
   background: rgba(16, 185, 129, 0.3);
 }
+
+.badge-disk-warn {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot-Online { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.6); }
+.dot-Offline { background: #ef4444; }
+.dot-Stale { background: #f59e0b; }
+.dot-Unknown { background: #64748b; }
 
 .toast {
   position: fixed;
@@ -536,4 +611,135 @@ body {
   max-height: 92vh;
   border-radius: 8px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+}
+
+/* TopMap Device Overlay Card */
+.device-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+
+.device-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.device-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.device-card-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.device-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.device-field-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.device-field-val {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.text-danger { color: #fca5a5; font-weight: 600; }
+
+/* Radar Drawer */
+.radar-controls {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.radar-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.radar-tab {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.radar-tab.active {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.radar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.radar-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.radar-item-info { min-width: 0; flex: 1; }
+
+.radar-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+
+.radar-item-meta {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge-tracked {
+  background: rgba(34, 197, 94, 0.15);
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.4);
+  white-space: nowrap;
 }

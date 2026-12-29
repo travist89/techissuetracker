@@ -16,6 +16,8 @@ builder.Services.AddSingleton<BackupService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BackupService>());
 builder.Services.AddSingleton<M365PollerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<M365PollerService>());
+builder.Services.AddSingleton<TopMapSyncService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TopMapSyncService>());
 
 var app = builder.Build();
 
@@ -50,17 +52,21 @@ app.MapGet("/api/events", async (HttpContext ctx, EventHub events, CancellationT
     }
 });
 
-// Trigger immediate M365 poll
-app.MapPost("/api/sync", (M365PollerService poller) =>
+// Trigger immediate M365 and TopMap sync
+app.MapPost("/api/sync", (M365PollerService poller, TopMapSyncService topMap) =>
 {
     poller.TriggerImmediatePoll();
+    topMap.TriggerImmediateSync();
     return Results.Accepted();
 });
 
 // Health & integration status
-app.MapGet("/api/status", async (IssueRepository repo, TriageService triage, BackupService backup, M365PollerService poller, IConfiguration config, CancellationToken ct) =>
+app.MapGet("/api/status", async (IssueRepository repo, TriageService triage, BackupService backup, M365PollerService poller, TopMapSyncService topMap, IConfiguration config, CancellationToken ct) =>
 {
     var (ollamaOnline, visionReady) = await triage.CheckOllamaHealthAsync(ct);
+    var openIssues = repo.GetIssues().Where(i => !i.Status.Equals("Resolved", StringComparison.OrdinalIgnoreCase));
+    var radar = topMap.GetRadar(openIssues);
+
     return Results.Ok(new
     {
         sqlite = "OK",
@@ -72,11 +78,106 @@ app.MapGet("/api/status", async (IssueRepository repo, TriageService triage, Bac
             online = ollamaOnline,
             visionReady,
             model = config["Ollama:Model"] ?? "qwen2.5:3b",
-            visionModel = config["Ollama:VisionModel"] ?? "qwen2.5vl:3b",
+            visionModel = config["Ollama:VisionModel"] ?? "moondream",
             baseUrl = config["Ollama:BaseUrl"] ?? "http://localhost:11434"
         },
-        m365 = poller.Status
+        m365 = poller.Status,
+        topMap = new
+        {
+            enabled = topMap.Enabled,
+            online = topMap.Online,
+            deviceCount = topMap.DeviceCount,
+            highDiskCount = radar.HighDisk.Count,
+            staleCount = radar.Stale.Count,
+            offlineCount = radar.Offline.Count,
+            actionableCount = radar.HighDisk.Count(r => !r.AlreadyTracked),
+            publicUrl = topMap.PublicUrl,
+            lastSyncedUtc = topMap.LastSyncedUtc,
+            lastError = topMap.LastError
+        }
     });
+});
+
+// Synced TopMap device inventory (supports ?q= search)
+app.MapGet("/api/devices", (TopMapSyncService topMap, string? q) =>
+{
+    return Results.Ok(topMap.GetDevices(q));
+});
+
+// Ninja Radar: devices needing attention (high disk, stale, offline)
+app.MapGet("/api/radar", (IssueRepository repo, TopMapSyncService topMap) =>
+{
+    var openIssues = repo.GetIssues().Where(i => !i.Status.Equals("Resolved", StringComparison.OrdinalIgnoreCase));
+    var radar = topMap.GetRadar(openIssues);
+    return Results.Ok(new
+    {
+        online = topMap.Online,
+        publicUrl = topMap.PublicUrl,
+        thresholdPct = topMap.DiskAlertThresholdPct,
+        highDisk = radar.HighDisk,
+        stale = radar.Stale,
+        offline = radar.Offline
+    });
+});
+
+// Quick Brain Dump: instant save with rules baseline, then async Ollama triage in the background
+app.MapPost("/api/issues/quick", (QuickIssueRequest req, IssueRepository repo, TriageService triage, TopMapSyncService topMap, EventHub events, ILogger<Program> logger) =>
+{
+    var text = (req.Text ?? string.Empty).Trim();
+    if (string.IsNullOrWhiteSpace(text))
+    {
+        return Results.BadRequest(new { error = "Please enter an issue description." });
+    }
+
+    var baseline = TriageService.ApplyRules(text, string.Empty);
+    var resolvedHostname = !string.IsNullOrWhiteSpace(req.Hostname)
+        ? req.Hostname.Trim()
+        : (topMap.MatchHostnameInText(text) ?? baseline.Hostname);
+
+    var created = repo.CreateIssue(new Issue
+    {
+        Title = text,
+        Description = string.Empty,
+        Status = "New",
+        Priority = baseline.Priority,
+        Category = baseline.Category,
+        Source = "Quick",
+        Hostname = resolvedHostname.ToUpperInvariant(),
+        ReportedBy = Environment.UserName,
+        Triaged = true,
+        TriageMethod = "Rules"
+    });
+
+    events.Notify("refresh");
+
+    // Fire-and-forget Ollama enrichment so the brain-dump UI never blocks
+    var issueId = created.Id;
+    var originalTitle = created.Title;
+    var existingHost = created.Hostname;
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            var result = await triage.TriageAsync(originalTitle, string.Empty, null, CancellationToken.None);
+            var merged = new TriageResult
+            {
+                // Preserve exact user-typed title and any already-matched device hostname
+                Title = originalTitle,
+                Category = result.Category,
+                Priority = result.Priority,
+                Hostname = !string.IsNullOrWhiteSpace(existingHost) ? existingHost : result.Hostname,
+                Method = result.Method
+            };
+            repo.ApplyTriage(issueId, merged);
+            events.Notify("refresh");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Background triage failed for quick issue #{Id}.", issueId);
+        }
+    });
+
+    return Results.Created($"/api/issues/{created.Id}", created);
 });
 
 // List issues with optional filters
@@ -105,6 +206,10 @@ app.MapPost("/api/issues", async (HttpRequest request, IssueRepository repo, Tri
     string externalLink = string.Empty;
     string reportedBy = Environment.UserName;
     bool autoTriage = true;
+    if (bool.TryParse(request.Query["autoTriage"], out var queryAutoTriage))
+    {
+        autoTriage = queryAutoTriage;
+    }
     var uploadedFiles = new List<IFormFile>();
 
     if (request.HasFormContentType)

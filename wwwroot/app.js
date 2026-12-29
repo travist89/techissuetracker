@@ -4,14 +4,20 @@ let issues = [];
 let currentView = "board";
 let activeIssueId = null;
 let pendingFiles = [];
+let allDevices = [];
+let devicesByHost = new Map();
+let topMapPublicUrl = "";
+let radarData = null;
+let activeRadarTab = "highDisk";
 
 const $ = (id) => document.getElementById(id);
 
 async function init() {
   bindEvents();
-  await Promise.all([loadStatus(), loadIssues()]);
+  await Promise.all([loadStatus(), loadDevices(), loadIssues()]);
   connectLiveUpdates();
   setInterval(loadStatus, 30000);
+  setInterval(loadDevices, 60000);
 }
 
 function connectLiveUpdates() {
@@ -37,8 +43,29 @@ function bindEvents() {
   $("btnRefresh").onclick = async () => {
     await fetch("/api/sync", { method: "POST" }).catch(() => {});
     loadStatus();
+    loadDevices();
     loadIssues();
   };
+  $("btnRadar").onclick = openRadar;
+  $("closeRadar").onclick = closeRadar;
+  $("radarBackdrop").onclick = (e) => { if (e.target === $("radarBackdrop")) closeRadar(); };
+  $("btnRadarSync").onclick = async () => {
+    await fetch("/api/sync", { method: "POST" }).catch(() => {});
+    setTimeout(async () => {
+      await Promise.all([loadStatus(), loadDevices(), loadRadar()]);
+    }, 600);
+  };
+  $("radarSearch").oninput = renderRadar;
+  document.querySelectorAll(".radar-tab").forEach((btn) => {
+    btn.onclick = () => {
+      activeRadarTab = btn.dataset.tab;
+      document.querySelectorAll(".radar-tab").forEach(b => b.classList.toggle("active", b === btn));
+      renderRadar();
+    };
+  });
+
+  $("quickDumpForm").onsubmit = handleQuickDump;
+  $("detailHostname").oninput = (e) => renderDeviceCard(e.target.value);
   $("btnNewIssue").onclick = openNewModal;
   $("closeNewModal").onclick = closeNewModal;
   $("cancelNewModal").onclick = closeNewModal;
@@ -84,6 +111,10 @@ function bindEvents() {
       $("lightbox").classList.add("hidden");
       closeNewModal();
       closeDrawer();
+      closeRadar();
+    } else if (e.key === "/" && !isTypingInField(e.target)) {
+      e.preventDefault();
+      $("quickText").focus();
     } else if (e.key.toLowerCase() === "n" && !isTypingInField(e.target) && $("newModal").classList.contains("hidden")) {
       e.preventDefault();
       openNewModal();
@@ -139,9 +170,88 @@ async function loadStatus() {
       pills.push(`<span class="pill pill-muted" title="Configure M365 in appsettings.json to enable email/Teams intake">M365 Poller: Standby</span>`);
     }
 
+    const tm = data.topMap;
+    topMapPublicUrl = tm?.publicUrl || "";
+    const radarBtn = $("btnRadar");
+    const radarBadge = $("radarBadge");
+    if (tm?.online) {
+      const mapTip = `Synced ${tm.deviceCount} devices from TopMap${tm.lastSyncedUtc ? " (" + new Date(tm.lastSyncedUtc).toLocaleTimeString() + ")" : ""}`;
+      if (topMapPublicUrl) {
+        pills.push(`<a class="pill pill-ok" href="${escapeHtml(topMapPublicUrl)}" target="_blank" rel="noopener" title="${escapeHtml(mapTip)}">Map: ${tm.deviceCount} PCs ↗</a>`);
+      } else {
+        pills.push(`<span class="pill pill-ok" title="${escapeHtml(mapTip)}">Map: ${tm.deviceCount} PCs</span>`);
+      }
+      radarBtn.classList.remove("hidden");
+      const hdCount = tm.highDiskCount ?? 0;
+      radarBadge.textContent = String(hdCount);
+      radarBadge.classList.toggle("has-alerts", hdCount > 0);
+    } else if (tm?.enabled) {
+      pills.push(`<span class="pill pill-muted" title="${escapeHtml(tm.lastError || 'Waiting for TopMap at configured BaseUrl')}">Map: Standby</span>`);
+      radarBtn.classList.add("hidden");
+    } else {
+      radarBtn.classList.add("hidden");
+    }
+
     $("statusPills").innerHTML = pills.join("");
   } catch {
     $("statusPills").innerHTML = `<span class="pill pill-warn">API Unreachable</span>`;
+  }
+}
+
+async function loadDevices() {
+  try {
+    const res = await fetch("/api/devices");
+    if (!res.ok) return;
+    allDevices = await res.json();
+    devicesByHost = new Map();
+    for (const d of allDevices) {
+      if (d.hostname) devicesByHost.set(d.hostname.toUpperCase(), d);
+    }
+
+    const dl = $("deviceHostnameList");
+    dl.innerHTML = allDevices.map(d => {
+      const parts = [d.displayName, d.buildingName || d.locationTag, d.userFullName || d.lastLoggedInUser].filter(Boolean);
+      const label = parts.join(" · ");
+      return `<option value="${escapeHtml(d.hostname)}"${label ? ` label="${escapeHtml(label)}"` : ""}></option>`;
+    }).join("");
+
+    renderBoard();
+  } catch {
+    // Keep existing cached devices on transient error
+  }
+}
+
+async function handleQuickDump(e) {
+  e.preventDefault();
+  const textEl = $("quickText");
+  const hostEl = $("quickHostname");
+  const btn = $("btnQuickDump");
+  const text = textEl.value.trim();
+  if (!text) return;
+
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/issues/quick", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        hostname: hostEl.value.trim() || null
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || "Failed to save issue");
+      return;
+    }
+    const created = await res.json();
+    textEl.value = "";
+    hostEl.value = "";
+    showToast(`Saved #${created.id} — triaging in background`);
+    await loadIssues();
+  } finally {
+    btn.disabled = false;
+    textEl.focus();
   }
 }
 
@@ -228,6 +338,12 @@ function renderBoard() {
         ? `<img class="card-thumb" src="/api/uploads/${encodeURIComponent(firstImg.storedFileName)}" alt="" loading="lazy" />`
         : "";
 
+      const dev = issue.hostname ? devicesByHost.get(issue.hostname.toUpperCase()) : null;
+      const statusDot = dev ? `<span class="status-dot dot-${escapeHtml(dev.status || "Unknown")}" title="${escapeHtml(dev.status || "Unknown")}"></span>` : "";
+      const diskBadge = dev && typeof dev.diskUsagePct === "number" && dev.diskUsagePct >= 90
+        ? `<span class="badge badge-disk-warn" title="${escapeHtml(dev.diskSummary || "")}">💾 ${dev.diskUsagePct}%</span>`
+        : "";
+
       card.innerHTML = `
         <div class="card-top">
           <span>#${issue.id} · ${escapeHtml(issue.source)}</span>
@@ -237,7 +353,8 @@ function renderBoard() {
         <div class="card-badges">
           <span class="badge badge-prio-${issue.priority}">${escapeHtml(issue.priority)}</span>
           <span class="badge">${escapeHtml(issue.category)}</span>
-          ${issue.hostname ? `<span class="badge badge-host" title="Click to copy hostname" onclick="copyHostname(event, '${escapeHtml(issue.hostname)}')">${escapeHtml(issue.hostname)}</span>` : ""}
+          ${issue.hostname ? `<span class="badge badge-host" title="Click to copy hostname" onclick="copyHostname(event, '${escapeHtml(issue.hostname)}')">${statusDot}${escapeHtml(issue.hostname)}</span>` : ""}
+          ${diskBadge}
           ${issue.attachments?.length ? `<span class="badge">📎 ${issue.attachments.length}</span>` : ""}
         </div>
         ${thumbHtml}
@@ -354,9 +471,180 @@ window.openDrawer = async function openDrawer(id) {
     linkBtn.classList.add("hidden");
   }
 
+  renderDeviceCard(issue.hostname);
   renderAttachments(issue.attachments || []);
   renderNotes(issue.notes || []);
   $("drawerBackdrop").classList.remove("hidden");
+};
+
+function renderDeviceCard(hostname) {
+  const card = $("detailDeviceCard");
+  const key = (hostname || "").trim().toUpperCase();
+  const dev = key ? devicesByHost.get(key) : null;
+  if (!dev) {
+    card.classList.add("hidden");
+    card.innerHTML = "";
+    return;
+  }
+
+  const user = dev.userFullName || dev.lastLoggedInUser || "—";
+  const location = dev.buildingName || dev.locationTag || "—";
+  const modelOs = [dev.model, [dev.osName, dev.osReleaseId].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "—";
+  const diskText = dev.diskSummary || (typeof dev.diskUsagePct === "number" ? `${dev.diskUsagePct}% used` : "—");
+  const diskWarn = typeof dev.diskUsagePct === "number" && dev.diskUsagePct >= 90;
+
+  card.innerHTML = `
+    <div class="device-card-header">
+      <span class="device-card-title">
+        <span class="status-dot dot-${escapeHtml(dev.status || "Unknown")}"></span>
+        <span class="mono">${escapeHtml(dev.hostname)}</span>
+        <span class="badge">${escapeHtml(dev.status || "Unknown")}</span>
+      </span>
+      <span class="device-card-actions">
+        ${dev.ipAddress ? `<button type="button" class="btn btn-secondary btn-sm" onclick="copyText('${escapeHtml(dev.ipAddress)}', 'IP')">Copy IP</button>` : ""}
+        ${topMapPublicUrl ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(topMapPublicUrl)}" target="_blank" rel="noopener">Open on Map ↗</a>` : ""}
+      </span>
+    </div>
+    <div class="device-grid">
+      <div><div class="device-field-label">Building / Location</div><div class="device-field-val" title="${escapeHtml(location)}">${escapeHtml(location)}</div></div>
+      <div><div class="device-field-label">User</div><div class="device-field-val" title="${escapeHtml(user)}">${escapeHtml(user)}</div></div>
+      <div><div class="device-field-label">IP Address</div><div class="device-field-val mono">${escapeHtml(dev.ipAddress || "—")}</div></div>
+      <div><div class="device-field-label">Disk</div><div class="device-field-val${diskWarn ? " text-danger" : ""}" title="${escapeHtml(diskText)}">${escapeHtml(diskText)}</div></div>
+      <div style="grid-column: 1 / -1;"><div class="device-field-label">Model / OS</div><div class="device-field-val" title="${escapeHtml(modelOs)}">${escapeHtml(modelOs)}</div></div>
+    </div>
+  `;
+  card.classList.remove("hidden");
+}
+
+async function openRadar() {
+  $("radarBackdrop").classList.remove("hidden");
+  await loadRadar();
+}
+
+function closeRadar() {
+  $("radarBackdrop").classList.add("hidden");
+}
+
+async function loadRadar() {
+  const listEl = $("radarList");
+  listEl.innerHTML = `<span class="meta-text">Loading radar...</span>`;
+  try {
+    const res = await fetch("/api/radar");
+    if (!res.ok) return;
+    radarData = await res.json();
+    $("radarTabDiskCount").textContent = String(radarData.highDisk?.length || 0);
+    $("radarTabStaleCount").textContent = String(radarData.stale?.length || 0);
+    $("radarTabOfflineCount").textContent = String(radarData.offline?.length || 0);
+    renderRadar();
+  } catch {
+    listEl.innerHTML = `<span class="meta-text">Could not load radar data.</span>`;
+  }
+}
+
+function renderRadar() {
+  const listEl = $("radarList");
+  if (!radarData) return;
+
+  const items = radarData[activeRadarTab] || [];
+  const q = $("radarSearch").value.trim().toLowerCase();
+  const filtered = q
+    ? items.filter(item => {
+        const d = item.device || {};
+        return [item.hostname, d.displayName, d.userFullName, d.lastLoggedInUser, d.buildingName, d.locationTag, item.reason]
+          .some(v => String(v || "").toLowerCase().includes(q));
+      })
+    : items;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<span class="meta-text">No matching devices in this category.</span>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(item => {
+    const d = item.device || {};
+    const metaParts = [
+      item.reason,
+      d.buildingName || d.locationTag,
+      d.userFullName || d.lastLoggedInUser,
+      d.ipAddress
+    ].filter(Boolean);
+
+    const actionHtml = item.alreadyTracked
+      ? `<span class="badge badge-tracked">Tracked ✓</span>`
+      : `<button type="button" class="btn btn-primary btn-sm" onclick="trackRadarItem('${escapeHtml(item.hostname)}', '${escapeHtml(activeRadarTab)}')">+ Track</button>`;
+
+    return `
+      <div class="radar-item">
+        <div class="radar-item-info">
+          <div class="radar-item-title">
+            <span class="status-dot dot-${escapeHtml(d.status || "Unknown")}"></span>
+            <span class="mono">${escapeHtml(item.hostname)}</span>
+            <span class="badge badge-prio-${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span>
+          </div>
+          <div class="radar-item-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</div>
+        </div>
+        ${actionHtml}
+      </div>
+    `;
+  }).join("");
+}
+
+window.trackRadarItem = async (hostname, tab) => {
+  if (!radarData) return;
+  const item = (radarData[tab] || []).find(i => i.hostname === hostname);
+  if (!item) return;
+
+  const d = item.device || {};
+  const title = tab === "highDisk"
+    ? `${item.hostname}: ${item.reason}`
+    : tab === "stale"
+      ? `${item.hostname}: Stale / not seen in >30 days`
+      : `${item.hostname}: Device offline`;
+
+  const descLines = [
+    `Tracked from Ninja Radar (via TopMap).`,
+    `Status: ${d.status || "Unknown"}`,
+    d.buildingName || d.locationTag ? `Location: ${d.buildingName || d.locationTag}` : "",
+    d.userFullName || d.lastLoggedInUser ? `Last User: ${d.userFullName || d.lastLoggedInUser}` : "",
+    d.ipAddress ? `IP: ${d.ipAddress}` : "",
+    d.diskSummary ? `Disk: ${d.diskSummary}` : "",
+    d.lastContact ? `Last Contact: ${d.lastContact}` : ""
+  ].filter(Boolean);
+
+  const category = tab === "highDisk" ? "Hardware" : (tab === "offline" ? "Network" : "Hardware");
+
+  const res = await fetch("/api/issues?autoTriage=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title,
+      description: descLines.join("\n"),
+      status: "New",
+      priority: item.severity,
+      category,
+      hostname: item.hostname,
+      source: "Radar",
+      externalLink: topMapPublicUrl || ""
+    })
+  });
+
+  if (!res.ok) {
+    showToast("Failed to add device to board");
+    return;
+  }
+
+  const created = await res.json();
+  showToast(`Added #${created.id} to board`);
+  await Promise.all([loadIssues(), loadStatus(), loadRadar()]);
+};
+
+window.copyText = async (val, label) => {
+  try {
+    await navigator.clipboard.writeText(val);
+    showToast(`Copied ${label}: ${val}`);
+  } catch {
+    showToast(val);
+  }
 };
 
 function closeDrawer() {
