@@ -22,7 +22,13 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<TopMapSyncService>
 var app = builder.Build();
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers.CacheControl = "no-cache";
+    }
+});
 
 var contentTypeProvider = new FileExtensionContentTypeProvider();
 

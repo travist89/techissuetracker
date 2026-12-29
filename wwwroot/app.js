@@ -249,6 +249,8 @@ async function handleQuickDump(e) {
     hostEl.value = "";
     showToast(`Saved #${created.id} — triaging in background`);
     await loadIssues();
+  } catch (err) {
+    showToast("Error saving issue: " + (err?.message || "network error"));
   } finally {
     btn.disabled = false;
     textEl.focus();
